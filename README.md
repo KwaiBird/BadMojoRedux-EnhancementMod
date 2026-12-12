@@ -87,11 +87,15 @@ If Windows denies access to the Steam folder, run it as administrator. It
 restores the original `launcher.exe`, removes the Mod's files and its own
 uninstaller files, and leaves `BadMojoMod-uninstall.log` in the game folder.
 The `SAVE` directory and everything inside it are explicitly protected and
-never removed by the uninstaller. Magpie downloaded by this Mod's installer is
-removed. A Magpie copy you placed yourself is preserved; only the Mod's Magpie
-profile is removed from it. If the package contains unexpected files, or the
-launcher backup does not match the supported original, the uninstaller stops
-and records the reason in the log.
+never removed by the uninstaller. Keep BadMojoMod-installed.csv until removal.
+It records installed files so the uninstaller can preserve later edits and
+untracked files, including files added to Magpie. A user-installed copy of
+Magpie is preserved. If the original launcher backup is invalid, removal stops.
+
+Before updating, uninstall the earlier version with its own uninstaller.
+Back up any files with matching names before copying the ZIP contents, and
+skip existing files you want to keep. The installer cannot recover files
+overwritten manually in Explorer.
 
 ## Licenses and source
 

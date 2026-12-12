@@ -150,7 +150,54 @@ foreach ($entry in $original.GetEnumerator()) {
 }
 # Validate every resource path before changing any original game file.
 & (Join-Path $payloadRoot 'Resolve-ResourcePaths.ps1') -GameRoot $gameRoot | Out-Null
+$receipt = Join-Path $gameRoot 'BadMojoMod-installed.csv'
+$previous = @{}
+if (Test-Path -LiteralPath $receipt) {
+    foreach ($row in (Import-Csv -LiteralPath $receipt)) { $previous[$row.Path] = $row.SHA256 }
+}
+foreach ($name in $runtimeFiles) {
+    if ($name -eq 'launcher.exe') { continue }
+    $target = Join-Path $gameRoot $name
+    if ((Test-Path -LiteralPath $target) -and
+        (!$previous[$name] -or (Get-FileHash -LiteralPath $target).Hash -ne $previous[$name])) {
+        throw "Preserved modified or untracked file. Move it before installing: $name"
+    }
+}
+$packageNames = $required + @(
+    'Payload/mod-manifest.sha256.csv','.gitattributes','README.md','LICENSE',
+    'Payload/BUILDING.md','Payload/LICENSE','Payload/LICENSES.md',
+    'Payload/ModSource/BadMojoEnhancementLoader.c','Payload/ModSource/BadMojoEnhancements.c',
+    'Payload/ModSource/BadMojoEnhancements.def','Payload/ModSource/Build-Phase1.ps1',
+    'Payload/ModSource/Build-SteamLauncher.ps1','Payload/ModSource/SteamLauncher.c'
+)
+# Keep the first installation snapshot on reinstall, including local edits.
+$owned = foreach ($name in $packageNames) {
+    $file = Join-Path $gameRoot $name
+    if (!(Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+    $hash = (Get-FileHash -LiteralPath $file).Hash
+    if ($previous.Count -and $previous[$name] -ne $hash) {
+        Write-Warning "Preserving changed or untracked package file on uninstall: $name"
+        continue
+    }
+    [pscustomobject]@{Path=$name; SHA256=$hash}
+}
+$magpieWasPresent = Test-Path -LiteralPath (Join-Path $gameRoot 'Magpie/Magpie.exe')
 Ensure-Magpie $gameRoot
+if (!$magpieWasPresent) {
+    $owned += @(foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $gameRoot 'Magpie') -File -Recurse -Force)) {
+        $name = $file.FullName.Substring($gameRoot.Length+1).Replace('\','/')
+        if ($runtimeFiles -contains $name) { throw "Magpie contains a conflicting file: $name" }
+        [pscustomobject]@{Path=$name; SHA256=(Get-FileHash -LiteralPath $file.FullName).Hash}
+    })
+    $marker = 'BadMojoMod-Magpie-owned.txt'
+    $owned += [pscustomobject]@{Path=$marker; SHA256=(Get-FileHash -LiteralPath (Join-Path $gameRoot $marker)).Hash}
+} else {
+    foreach ($name in $previous.Keys) {
+        if (($name -like 'Magpie/*' -and $runtimeFiles -notcontains $name) -or $name -eq 'BadMojoMod-Magpie-owned.txt') {
+            $owned += [pscustomobject]@{Path=$name; SHA256=$previous[$name]}
+        }
+    }
+}
 if (!$backupExists) {
     Copy-Item -LiteralPath (Join-Path $gameRoot 'launcher.exe') -Destination $backup
     if ((Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash -ne $original['launcher.exe']) {
@@ -165,6 +212,12 @@ try {
         if (!(Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
         Copy-Item -LiteralPath (Join-Path $payloadRoot ($path.Replace('/', '\'))) -Destination $target -Force
     }
+    $deployed = foreach ($name in $runtimeFiles) {
+        $hash = (Get-FileHash -LiteralPath (Join-Path $gameRoot $name)).Hash
+        if ($hash -ne $recordByPath['Payload/' + $name]) { throw "Copy failed verification: $name" }
+        [pscustomobject]@{Path=$name; SHA256=$hash}
+    }
+    @($owned) + @($deployed) | Export-Csv -LiteralPath $receipt -NoTypeInformation -Encoding UTF8
 } catch {
     Copy-Item -LiteralPath $backup -Destination (Join-Path $gameRoot 'launcher.exe') -Force
     throw

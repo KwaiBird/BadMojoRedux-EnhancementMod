@@ -62,45 +62,39 @@ try {
     }
     if (!(Test-Path -LiteralPath $payloadRoot -PathType Container)) { throw 'Payload is missing; cannot safely identify the package files.' }
     Assert-PlainDirectory $payloadRoot
-    $manifestPath = Join-Path $payloadRoot 'mod-manifest.sha256.csv'
-    $records = @(Import-Csv -LiteralPath $manifestPath)
-    if ($records.Count -lt 1) { throw 'The mod manifest is empty.' }
-    $knownPayload = @{}
-    $knownPayload[$manifestPath.ToLowerInvariant()] = $true
-    # Documentation and build sources are removable by exact name, without hashes.
-    foreach ($name in @(
-        'BUILDING.md','LICENSE','LICENSES.md',
-        'ModSource/BadMojoEnhancementLoader.c','ModSource/BadMojoEnhancements.c',
-        'ModSource/BadMojoEnhancements.def','ModSource/Build-Phase1.ps1',
-        'ModSource/Build-SteamLauncher.ps1','ModSource/SteamLauncher.c'
-    )) {
-        $knownPayload[(Get-ModPath ('Payload/' + $name))] = $true
+    $receipt = Join-Path $gameRoot 'BadMojoMod-installed.csv'
+    if (!(Test-Path -LiteralPath $receipt -PathType Leaf)) {
+        throw 'Installation record missing. Preserved all files.'
     }
-    $recordByPath = @{}
-    foreach ($record in $records) {
-        $path = Get-ModPath $record.Path
-        if (!$record.SHA256 -or $recordByPath.ContainsKey($record.Path)) { throw "Invalid manifest entry: $($record.Path)" }
-        $recordByPath[$record.Path] = $record.SHA256
-        if ($record.Path.StartsWith('Payload/', [StringComparison]::OrdinalIgnoreCase)) {
-            $knownPayload[$path.ToLowerInvariant()] = $true
-        } elseif ($record.Path -notmatch '[/\\]') {
-            # Root package files are removed by the fixed allowlist below.
-        } else {
-            throw "Unexpected package path: $($record.Path)"
+    $owned = @{}
+    foreach ($row in (Import-Csv -LiteralPath $receipt)) {
+        if ($owned.ContainsKey($row.Path)) { throw "Duplicate installation record: $($row.Path)" }
+        $owned[$row.Path] = $row.SHA256
+    }
+    function Test-Owned([string]$name) {
+        $file = Get-ModPath $name
+        if (!(Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
+        if (!$owned[$name] -or (Get-Item -LiteralPath $file -Force).Attributes -band [IO.FileAttributes]::ReparsePoint -or
+            (Get-FileHash -LiteralPath $file).Hash -ne $owned[$name]) {
+            Write-UninstallLog "Preserved modified or untracked file: $name"
+            return $false
+        }
+        return $true
+    }
+    function Remove-Owned([string]$name) {
+        if (Test-Owned $name) {
+            Remove-Item -LiteralPath (Get-ModPath $name) -Force
+            Write-UninstallLog "Removed $name"
         }
     }
-    foreach ($file in (Get-ChildItem -LiteralPath $payloadRoot -Recurse -File -Force)) {
-        if (!$knownPayload.ContainsKey($file.FullName.ToLowerInvariant())) {
-            throw "Payload contains an unlisted file; leaving it untouched: $($file.FullName)"
-        }
+    foreach ($name in @('Uninstall.cmd','Uninstall-BadMojoMod.ps1')) {
+        if (!(Test-Owned $name)) { throw "Restore the original uninstaller: $name" }
     }
-    foreach ($path in @('Install.cmd','Install-BadMojoMod.ps1','Payload/launcher.exe','Uninstall.cmd','Uninstall-BadMojoMod.ps1')) {
-        if (!$recordByPath.ContainsKey($path)) { throw "The package manifest does not list $path" }
-    }
+    $payloadFiles = @(Get-ChildItem -LiteralPath $payloadRoot -Recurse -File -Force)
 
     $launcher = Join-Path $gameRoot 'launcher.exe'
     $launcherHash = (Get-FileHash -LiteralPath $launcher -Algorithm SHA256).Hash
-    $modLauncherHash = $recordByPath['Payload/launcher.exe']
+    $modLauncherHash = $owned['launcher.exe']
     $backupExists = Test-Path -LiteralPath $backup -PathType Leaf
     if ($backupExists -and (Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash -ne $originalLauncherHash) {
         throw 'launcher-original.exe is not the original English Redux launcher.'
@@ -156,45 +150,31 @@ try {
     foreach ($name in @('BadMojoEnhancementLoader.exe','BadMojoEnhancements.dll',
             'Play-BadMojoMod.cmd','Start-BadMojoMod.ps1','Resolve-ResourcePaths.ps1',
             'Run-Magpie-Windowed.ps1','magpie-windowed.log','BadMojoEnhancements-Phase1.log')) {
-        $path = Get-ModPath $name
-        if (Test-Path -LiteralPath $path -PathType Leaf) {
-            Remove-Item -LiteralPath $path -Force
-            Write-UninstallLog "Removed $name."
-        }
+        Remove-Owned $name
     }
+    Remove-Owned 'Magpie/config.badmojo-windowed.json'
     if ($magpieOwned) {
-        if (Test-Path -LiteralPath $magpieDir -PathType Container) {
-            Remove-Item -LiteralPath $magpieDir -Recurse -Force
-            Write-UninstallLog 'Removed Magpie downloaded by the Mod installer.'
-        }
-        Remove-Item -LiteralPath $ownershipPath -Force
-    } else {
-        $profile = Get-ModPath 'Magpie/config.badmojo-windowed.json'
-        if (Test-Path -LiteralPath $profile -PathType Leaf) {
-            Remove-Item -LiteralPath $profile -Force
-            Write-UninstallLog 'Removed Mod profile from user-supplied Magpie.'
-        }
-        if ((Test-Path -LiteralPath $magpieDir -PathType Container) -and
-                @(Get-ChildItem -LiteralPath $magpieDir -Force).Count -eq 0) {
-            Remove-Item -LiteralPath $magpieDir
-            Write-UninstallLog 'Removed the empty Magpie directory.'
-        } elseif (Test-Path -LiteralPath $magpieDir -PathType Container) {
-            Write-UninstallLog 'Preserved user-supplied Magpie.'
+        foreach ($name in $owned.Keys) {
+            if ($name -like 'Magpie/*' -and $name -ne 'Magpie/config.badmojo-windowed.json') { Remove-Owned $name }
         }
     }
-    if (Test-Path -LiteralPath $ownershipPath -PathType Leaf) {
-        Remove-Item -LiteralPath $ownershipPath -Force
+    if (Test-Path -LiteralPath $ownershipPath) { Remove-Owned 'BadMojoMod-Magpie-owned.txt' }
+    foreach ($file in $payloadFiles) {
+        Remove-Owned $file.FullName.Substring($gameRoot.Length+1).Replace('\','/')
     }
-
-    Remove-Item -LiteralPath $payloadRoot -Recurse -Force
-    Write-UninstallLog 'Removed Payload directory.'
+    foreach ($dir in @($payloadRoot,$magpieDir)) {
+        if (!(Test-Path -LiteralPath $dir) -or ($dir -eq $magpieDir -and !$magpieOwned)) { continue }
+        $dirs = @(Get-ChildItem -LiteralPath $dir -Directory -Recurse -Force | Sort-Object FullName -Descending)
+        foreach ($item in ($dirs + @(Get-Item -LiteralPath $dir))) {
+            if (@(Get-ChildItem -LiteralPath $item.FullName -Force).Count -eq 0) {
+                [IO.Directory]::Delete($item.FullName)
+            }
+        }
+    }
     foreach ($name in @('.gitattributes','README.md','LICENSE','Install.cmd','Install-BadMojoMod.ps1')) {
-        $path = Get-ModPath $name
-        if (Test-Path -LiteralPath $path -PathType Leaf) {
-            Remove-Item -LiteralPath $path -Force
-            Write-UninstallLog "Removed $name."
-        }
+        Remove-Owned $name
     }
+    Remove-Item -LiteralPath $receipt -Force
     Write-UninstallLog 'SAVE directory and its contents were preserved.'
     Write-UninstallLog 'Package cleanup complete; Uninstall.cmd will remove the two uninstaller files.'
 } catch {
