@@ -105,19 +105,21 @@ foreach ($record in $records) {
         throw "Invalid or duplicate mod manifest entry: $($record.Path)"
     }
     $recordByPath[$record.Path] = $record.SHA256
-    $source = Join-Path $gameRoot ($record.Path.Replace('/', '\'))
-    if (!(Test-Path -LiteralPath $source -PathType Leaf) -or
-            (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $record.SHA256) {
-        throw "Mod package file is missing or changed: $($record.Path)"
-    }
 }
 $runtimeFiles = @(
     'launcher.exe', 'BadMojoEnhancementLoader.exe', 'BadMojoEnhancements.dll',
     'Play-BadMojoMod.cmd', 'Start-BadMojoMod.ps1', 'Resolve-ResourcePaths.ps1',
     'Run-Magpie-Windowed.ps1', 'Magpie/config.badmojo-windowed.json'
 )
-foreach ($path in $runtimeFiles) {
-    if (!$recordByPath.ContainsKey('Payload/' + $path)) { throw "Required mod file is not listed in the manifest: $path" }
+$required = @('Install.cmd','Install-BadMojoMod.ps1','Uninstall.cmd','Uninstall-BadMojoMod.ps1')
+$required += @($runtimeFiles | ForEach-Object { 'Payload/' + $_ })
+foreach ($path in $required) {
+    if (!$recordByPath.ContainsKey($path)) { throw "Required mod file is not listed in the manifest: $path" }
+    $source = Join-Path $gameRoot $path
+    if (!(Test-Path -LiteralPath $source -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $recordByPath[$path]) {
+        throw "Mod package file is missing or changed: $path"
+    }
 }
 $original = @{
     'BADMOJO.EXE' = 'B534E8401E1C1E44D2DC4FE8630880534D633380F53E795F292E3BE795BD7C60'

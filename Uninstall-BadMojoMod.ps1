@@ -19,7 +19,7 @@ function Write-UninstallLog([string]$message) {
 function Get-ModPath([string]$relative) {
     $name = $relative.Replace('/', '\')
     if (!$name -or [IO.Path]::IsPathRooted($name) -or $name.Contains(':') -or
-            $name -match '(^|\)\.\.(\|$)') {
+            $name.Split('\') -contains '..') {
         throw "Unsafe uninstall path: $relative"
     }
     # SAVE is an explicit whitelist. Never enumerate or remove it, even if a
@@ -67,6 +67,15 @@ try {
     if ($records.Count -lt 1) { throw 'The mod manifest is empty.' }
     $knownPayload = @{}
     $knownPayload[$manifestPath.ToLowerInvariant()] = $true
+    # Documentation and build sources are removable by exact name, without hashes.
+    foreach ($name in @(
+        'BUILDING.md','LICENSE','LICENSES.md',
+        'ModSource/BadMojoEnhancementLoader.c','ModSource/BadMojoEnhancements.c',
+        'ModSource/BadMojoEnhancements.def','ModSource/Build-Phase1.ps1',
+        'ModSource/Build-SteamLauncher.ps1','ModSource/SteamLauncher.c'
+    )) {
+        $knownPayload[(Get-ModPath ('Payload/' + $name))] = $true
+    }
     $recordByPath = @{}
     foreach ($record in $records) {
         $path = Get-ModPath $record.Path
@@ -85,7 +94,7 @@ try {
             throw "Payload contains an unlisted file; leaving it untouched: $($file.FullName)"
         }
     }
-    foreach ($path in @('Install.cmd','Install-BadMojoMod.ps1','README.md','LICENSE','Uninstall.cmd','Uninstall-BadMojoMod.ps1')) {
+    foreach ($path in @('Install.cmd','Install-BadMojoMod.ps1','Payload/launcher.exe','Uninstall.cmd','Uninstall-BadMojoMod.ps1')) {
         if (!$recordByPath.ContainsKey($path)) { throw "The package manifest does not list $path" }
     }
 
